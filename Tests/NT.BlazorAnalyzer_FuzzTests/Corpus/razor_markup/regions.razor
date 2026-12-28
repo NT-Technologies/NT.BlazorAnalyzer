@@ -1,0 +1,9 @@
+@* <ErrorBoundary> *@
+<!-- <Child /> -->
+<div>
+    <input @bind-Value="name" />
+    <img src="x">
+    <Grid.Column @bind-Value="value" Items="@(items.Where(x => x > 1))">
+        <DynamicComponent Type="@type" />
+    </Grid.Column>
+</div>

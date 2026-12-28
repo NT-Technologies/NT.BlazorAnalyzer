@@ -1,0 +1,50 @@
+name: fuzz
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    env:
+      SHARPFUZZ_VERSION: 2.3.0
+      LIBFUZZER_DOTNET_VERSION: v2025.05.02.0904
+      LIBFUZZER_DOTNET_SHA256: c2c2a90d94c409a4af339a0d4f244e0442c5a5d249be0f1252ba07871f285958
+      # Seconds each target runs.
+      FUZZ_SECONDS: 300
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Install SharpFuzz and libFuzzer
+        run: |
+          dotnet tool install SharpFuzz.CommandLine --version "$SHARPFUZZ_VERSION" --tool-path "$RUNNER_TEMP/tools"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/tools/libfuzzer-dotnet" "https://github.com/Metalnem/libfuzzer-dotnet/releases/download/$LIBFUZZER_DOTNET_VERSION/libfuzzer-dotnet-ubuntu"
+          echo "$LIBFUZZER_DOTNET_SHA256  $RUNNER_TEMP/tools/libfuzzer-dotnet" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/tools/libfuzzer-dotnet"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+
+      - name: Fuzz
+        env:
+          FUZZ_DIR: ${{ runner.temp }}/fuzz
+        run: dotnet run Tests/fuzz.cs -- --seconds "$FUZZ_SECONDS"
+
+      # The failing inputs and their log, to turn into a regression test in NT.BlazorAnalyzer_Tests (Tests/AGENTS.md).
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-findings
+          path: ${{ runner.temp }}/fuzz
+          if-no-files-found: ignore
