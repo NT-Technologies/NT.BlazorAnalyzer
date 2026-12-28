@@ -2,6 +2,6 @@
   <Project Path="NT.BlazorAnalyzer/NT.BlazorAnalyzer.csproj" />
   <Project Path="NT.BlazorAnalyzer.CodeFixes/NT.BlazorAnalyzer.CodeFixes.csproj" />
   <Folder Name="/Tests/">
-    <Project Path="Tests/NT.BlazorAnalyzer.Tests/NT.BlazorAnalyzer.Tests.csproj" />
+    <Project Path="Tests/NT.BlazorAnalyzer_Tests/NT.BlazorAnalyzer_Tests.csproj" />
   </Folder>
 </Solution>

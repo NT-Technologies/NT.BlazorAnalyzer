@@ -58,7 +58,7 @@ Failure-prone work needs evidence: JS interop, known I/O APIs (HttpClient and it
 
 - [NT.BlazorAnalyzer/NT.BlazorAnalyzer.csproj](NT.BlazorAnalyzer/NT.BlazorAnalyzer.csproj): analyzer implementation and NuGet package definition
 - [NT.BlazorAnalyzer.CodeFixes/NT.BlazorAnalyzer.CodeFixes.csproj](NT.BlazorAnalyzer.CodeFixes/NT.BlazorAnalyzer.CodeFixes.csproj): IDE code-fix providers packaged with the analyzer
-- [Tests/NT.BlazorAnalyzer.Tests/NT.BlazorAnalyzer.Tests.csproj](Tests/NT.BlazorAnalyzer.Tests/NT.BlazorAnalyzer.Tests.csproj): xUnit v3 test suite running on Microsoft Testing Platform v2 with Microsoft Code Coverage
+- [Tests/NT.BlazorAnalyzer_Tests/NT.BlazorAnalyzer_Tests.csproj](Tests/NT.BlazorAnalyzer_Tests/NT.BlazorAnalyzer_Tests.csproj): xUnit v3 test suite running on Microsoft Testing Platform v2 with Microsoft Code Coverage
 - [NT.BlazorAnalyzer.slnx](NT.BlazorAnalyzer.slnx): solution containing all three projects
 
 ## Rules
