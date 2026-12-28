@@ -626,7 +626,7 @@ public sealed class DeterminismTests
                         """),
             ],
             [],
-            ["NTBA0007", "NTBA0011", "NTBA0011", "NTBA0012", "NTBA0012", "NTBA0012"]),
+            ["NTBA0011", "NTBA0011", "NTBA0012", "NTBA0012", "NTBA0012"]),
         "RazorLocationsSharingTheMarkupCache" => new(
             [
                 TestComponentSources.CreateInteractiveComponent(

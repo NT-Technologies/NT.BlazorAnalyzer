@@ -424,7 +424,7 @@ public sealed class BlazorErrorHandlingAnalyzer : DiagnosticAnalyzer
                 containingType.Name));
         }
 
-        if (analysis.IsAsyncVoid)
+        if (analysis.IsAsyncVoid && !BackgroundFailureAnalyzer.IsVoidCallbackCoveredElsewhere(methodSymbol, analysis.HasUnhandledFailureProneOperation, context.SemanticModel, settings, context.CancellationToken))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 DiagnosticDescriptors.AsyncVoidMethod,

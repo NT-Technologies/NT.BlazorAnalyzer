@@ -181,6 +181,7 @@ Notes:
 Warning on `async void` methods in interactive components.
 
 Notes:
+- an event handler or timer callback has to return `void`, so it is reported only when it leaves a failure unhandled and `NTBA0012` does not cover it
 - aligns with Blazor guidance to return `Task` or `ValueTask` from asynchronous component methods
 - the goal is to keep completion and exception flow observable to the framework
 
