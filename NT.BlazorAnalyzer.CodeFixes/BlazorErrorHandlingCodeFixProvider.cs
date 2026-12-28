@@ -89,7 +89,10 @@ public sealed class BlazorErrorHandlingCodeFixProvider : CodeFixProvider
             if (methodDeclaration is null ||
                 !methodDeclaration.Modifiers.Any(static modifier => modifier.IsKind(SyntaxKind.AsyncKeyword)) ||
                 methodDeclaration.ReturnType is not PredefinedTypeSyntax predefinedType ||
-                !predefinedType.Keyword.IsKind(SyntaxKind.VoidKeyword))
+                !predefinedType.Keyword.IsKind(SyntaxKind.VoidKeyword) ||
+                await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false) is not { } semanticModel ||
+                semanticModel.GetDeclaredSymbol(methodDeclaration, context.CancellationToken) is not { } methodSymbol ||
+                !CanReturnTask(methodSymbol, semanticModel.Compilation, context.CancellationToken))
             {
                 return;
             }
@@ -213,11 +216,9 @@ public sealed class BlazorErrorHandlingCodeFixProvider : CodeFixProvider
 
     private static MethodDeclarationSyntax WrapMethodInTryCatch(MethodDeclarationSyntax methodDeclaration, string loggerName)
     {
-        var statements = methodDeclaration.Body?.Statements ??
-            SyntaxFactory.SingletonList<StatementSyntax>(SyntaxFactory.ExpressionStatement(methodDeclaration.ExpressionBody!.Expression));
         var exceptionName = GetUnusedExceptionName(methodDeclaration);
         var tryStatement = SyntaxFactory.TryStatement(
-            SyntaxFactory.Block(statements),
+            GetBodyBlock(methodDeclaration),
             SyntaxFactory.SingletonList(
                 SyntaxFactory.CatchClause()
                     .WithDeclaration(SyntaxFactory.CatchDeclaration(SyntaxFactory.ParseTypeName("global::System.Exception"), SyntaxFactory.Identifier(exceptionName)))
@@ -230,20 +231,39 @@ public sealed class BlazorErrorHandlingCodeFixProvider : CodeFixProvider
             .WithBody(SyntaxFactory.Block(tryStatement));
     }
 
+    // Keeps the original braces, because comments and directives such as #endregion can be attached to them.
+    private static BlockSyntax GetBodyBlock(MethodDeclarationSyntax methodDeclaration)
+    {
+        if (methodDeclaration.Body is { } body)
+        {
+            return body;
+        }
+
+        var expression = methodDeclaration.ExpressionBody!.Expression;
+        StatementSyntax statement = expression is ThrowExpressionSyntax throwExpression
+            ? SyntaxFactory.ThrowStatement(throwExpression.ThrowKeyword, throwExpression.Expression, methodDeclaration.SemicolonToken)
+            : SyntaxFactory.ExpressionStatement(expression, methodDeclaration.SemicolonToken);
+        return SyntaxFactory.Block(statement.WithLeadingTrivia(methodDeclaration.ExpressionBody.ArrowToken.GetAllTrivia().Concat(expression.GetLeadingTrivia())));
+    }
+
     private static CatchClauseSyntax AddLogging(CatchClauseSyntax catchClause, string loggerName)
     {
         var exceptionName = catchClause.Declaration?.Identifier.ValueText is { Length: > 0 } declaredName
             ? declaredName
             : GetUnusedExceptionName(catchClause.FirstAncestorOrSelf<MemberDeclarationSyntax>() ?? (SyntaxNode)catchClause);
-        var declaration = SyntaxFactory.CatchDeclaration(
-            catchClause.Declaration?.Type ?? SyntaxFactory.ParseTypeName("global::System.Exception"),
-            SyntaxFactory.Identifier(exceptionName));
+        var identifier = SyntaxFactory.Identifier(exceptionName).WithLeadingTrivia(SyntaxFactory.Space);
+        var updatedClause = catchClause.Declaration switch
+        {
+            // Comments after a bare `catch` move behind the new declaration.
+            null => catchClause
+                .WithCatchKeyword(catchClause.CatchKeyword.WithTrailingTrivia(SyntaxFactory.Space))
+                .WithDeclaration(SyntaxFactory.CatchDeclaration(SyntaxFactory.ParseTypeName("global::System.Exception"), identifier).WithTrailingTrivia(catchClause.CatchKeyword.TrailingTrivia)),
+            { Identifier.ValueText.Length: 0 } declaration => catchClause.WithDeclaration(declaration.WithIdentifier(identifier)),
+            _ => catchClause
+        };
         var methodName = catchClause.FirstAncestorOrSelf<MethodDeclarationSyntax>()?.Identifier.ValueText ?? "Operation";
 
-        return catchClause
-            .WithCatchKeyword(catchClause.CatchKeyword.WithTrailingTrivia(SyntaxFactory.Space))
-            .WithDeclaration(declaration)
-            .WithBlock(catchClause.Block.WithStatements(catchClause.Block.Statements.Insert(0, CreateLogStatement(loggerName, exceptionName, methodName))));
+        return updatedClause.WithBlock(catchClause.Block.WithStatements(catchClause.Block.Statements.Insert(0, CreateLogStatement(loggerName, exceptionName, methodName))));
     }
 
     private static StatementSyntax CreateLogStatement(string loggerName, string exceptionName, string methodName) =>
@@ -292,6 +312,43 @@ public sealed class BlazorErrorHandlingCodeFixProvider : CodeFixProvider
         return isAsync && returnTypeName is "Task" or "ValueTask";
     }
 
+    /// <summary>False when an inherited signature or a use of the method as a delegate requires it to return void.</summary>
+    private static bool CanReturnTask(IMethodSymbol method, Compilation compilation, CancellationToken cancellationToken)
+    {
+        if (method.IsOverride || method.ContainingType.AllInterfaces.SelectMany(static type => type.GetMembers()).Any(member =>
+                SymbolEqualityComparer.Default.Equals(method.ContainingType.FindImplementationForInterfaceMember(member), method)))
+        {
+            return false;
+        }
+
+        foreach (var reference in method.ContainingType.DeclaringSyntaxReferences)
+        {
+            var declaration = reference.GetSyntax(cancellationToken);
+            var semanticModel = compilation.GetSemanticModel(declaration.SyntaxTree);
+            foreach (var name in declaration.DescendantNodes().OfType<SimpleNameSyntax>().Where(name => name.Identifier.ValueText == method.Name))
+            {
+                ExpressionSyntax use = name.Parent is MemberAccessExpressionSyntax memberAccess && memberAccess.Name == name ? memberAccess : name;
+                var isCalled = use.Parent is InvocationExpressionSyntax invocation && invocation.Expression == use;
+                if (!isCalled &&
+                    SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(use, cancellationToken).Symbol, method) &&
+                    !AcceptsTaskCallback(use, semanticModel, cancellationToken))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    // EventCallback.Factory.Create and InvokeAsync, for example, have an overload that takes a callback returning Task.
+    private static bool AcceptsTaskCallback(ExpressionSyntax callback, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        callback.Parent is ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax invocation } arguments } argument &&
+        semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is IMethodSymbol target &&
+        target.ContainingType.GetMembers(target.Name).OfType<IMethodSymbol>().Any(overload =>
+            overload.Parameters.ElementAtOrDefault(arguments.Arguments.IndexOf(argument))?.Type is INamedTypeSymbol { DelegateInvokeMethod.ReturnType: { } returnType } &&
+            returnType.ToDisplayString() == "System.Threading.Tasks.Task");
+
     private static async Task<Document> ChangeReturnTypeToTaskAsync(
         Document document,
         MethodDeclarationSyntax methodDeclaration,
@@ -320,20 +377,15 @@ public sealed class BlazorErrorHandlingCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        var executableStatements = methodDeclaration.Body is not null
-            ? methodDeclaration.Body.Statements
-            : SyntaxFactory.SingletonList<StatementSyntax>(SyntaxFactory.ExpressionStatement(methodDeclaration.ExpressionBody!.Expression));
         var guardedBlock = SyntaxFactory.Block(
             SyntaxFactory.IfStatement(
                 SyntaxFactory.ParseExpression("RendererInfo.IsInteractive"),
-                SyntaxFactory.Block(executableStatements)));
+                GetBodyBlock(methodDeclaration)));
 
-        var updatedMethod = methodDeclaration.Body is not null
-            ? methodDeclaration.WithBody(guardedBlock)
-            : methodDeclaration
-                .WithExpressionBody(null)
-                .WithSemicolonToken(default)
-                .WithBody(guardedBlock);
+        var updatedMethod = methodDeclaration
+            .WithExpressionBody(null)
+            .WithSemicolonToken(default)
+            .WithBody(guardedBlock);
 
         return document.WithSyntaxRoot(root.ReplaceNode(methodDeclaration, updatedMethod));
     }
@@ -367,13 +419,7 @@ public sealed class BlazorErrorHandlingCodeFixProvider : CodeFixProvider
         insertionPosition = -1;
         indentation = string.Empty;
 
-        if (!TryFindOpeningTag(text, diagnosticPosition, out var openingTagStart, out var tagName, out var tagEnd, out var selfClosing) ||
-            selfClosing)
-        {
-            return false;
-        }
-
-        var closingTagStart = FindMatchingClosingTag(text, tagName, openingTagStart, tagEnd);
+        var closingTagStart = RazorMarkupAnalyzer.FindClosingTag(text, diagnosticPosition, out var openingTagStart);
         if (closingTagStart < 0)
         {
             return false;
@@ -383,139 +429,6 @@ public sealed class BlazorErrorHandlingCodeFixProvider : CodeFixProvider
         indentation = GetLeadingWhitespace(text, line.Start, openingTagStart);
         insertionPosition = closingTagStart;
         return true;
-    }
-
-    private static bool TryFindOpeningTag(string text, int position, out int tagStart, out string tagName, out int tagEnd, out bool selfClosing)
-    {
-        tagStart = -1;
-        tagName = string.Empty;
-        tagEnd = -1;
-        selfClosing = false;
-
-        for (var index = Math.Min(position, text.Length - 1); index >= 0; index--)
-        {
-            if (text[index] != '<')
-            {
-                continue;
-            }
-
-            if (!TryParseTag(text, index, out var parsedTag) || parsedTag.IsClosingTag)
-            {
-                continue;
-            }
-
-            tagStart = index;
-            tagName = parsedTag.Name;
-            tagEnd = parsedTag.EndIndex;
-            selfClosing = parsedTag.IsSelfClosing;
-            return true;
-        }
-
-        return false;
-    }
-
-    private static int FindMatchingClosingTag(string text, string tagName, int searchStart, int contentStart)
-    {
-        var depth = 0;
-        for (var index = searchStart; index < text.Length; index++)
-        {
-            if (text[index] != '<' || !TryParseTag(text, index, out var parsedTag) || !string.Equals(parsedTag.Name, tagName, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (!parsedTag.IsClosingTag)
-            {
-                if (!parsedTag.IsSelfClosing)
-                {
-                    depth++;
-                }
-            }
-            else
-            {
-                depth--;
-                if (depth == 0 && index >= contentStart)
-                {
-                    return index;
-                }
-            }
-
-            index = parsedTag.EndIndex - 1;
-        }
-
-        return -1;
-    }
-
-    private static bool TryParseTag(string text, int startIndex, out ParsedTag tag)
-    {
-        tag = default;
-        if (startIndex < 0 || startIndex >= text.Length || text[startIndex] != '<')
-        {
-            return false;
-        }
-
-        var index = startIndex + 1;
-        var isClosingTag = false;
-        if (index < text.Length && text[index] == '/')
-        {
-            isClosingTag = true;
-            index++;
-        }
-
-        while (index < text.Length && char.IsWhiteSpace(text[index]))
-        {
-            index++;
-        }
-
-        var nameStart = index;
-        while (index < text.Length && IsTagNameCharacter(text[index]))
-        {
-            index++;
-        }
-
-        if (nameStart == index)
-        {
-            return false;
-        }
-
-        var name = text.Substring(nameStart, index - nameStart);
-        var inQuote = false;
-        var quote = '\0';
-        var selfClosing = false;
-
-        while (index < text.Length)
-        {
-            var current = text[index];
-            if (inQuote)
-            {
-                if (current == quote)
-                {
-                    inQuote = false;
-                }
-
-                index++;
-                continue;
-            }
-
-            if (current is '"' or '\'')
-            {
-                inQuote = true;
-                quote = current;
-                index++;
-                continue;
-            }
-
-            if (current == '>')
-            {
-                selfClosing = index > startIndex && text[index - 1] == '/';
-                tag = new ParsedTag(name, isClosingTag, selfClosing, index + 1);
-                return true;
-            }
-
-            index++;
-        }
-
-        return false;
     }
 
     private static string DetectNewLine(SourceText sourceText)
@@ -539,28 +452,5 @@ public sealed class BlazorErrorHandlingCodeFixProvider : CodeFixProvider
         }
 
         return text.Substring(lineStart, length);
-    }
-
-    private static bool IsTagNameCharacter(char value) =>
-        char.IsLetterOrDigit(value) ||
-        value is '_' or ':' or '.' or '-';
-
-    private readonly struct ParsedTag
-    {
-        public ParsedTag(string name, bool isClosingTag, bool isSelfClosing, int endIndex)
-        {
-            Name = name;
-            IsClosingTag = isClosingTag;
-            IsSelfClosing = isSelfClosing;
-            EndIndex = endIndex;
-        }
-
-        public string Name { get; }
-
-        public bool IsClosingTag { get; }
-
-        public bool IsSelfClosing { get; }
-
-        public int EndIndex { get; }
     }
 }

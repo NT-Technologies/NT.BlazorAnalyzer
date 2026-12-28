@@ -228,7 +228,7 @@ The packaged code-fix provider supports `NTBA0003` through `NTBA0009`, except ru
 
 - `NTBA0003`, `NTBA0004`, and `NTBA0005`: wrap the body of a `void` or `async Task`/`ValueTask` method in `try/catch` that logs the exception through the component's `ILogger`, adding an injected `Logger` property and `using Microsoft.Extensions.Logging;` when needed
 - `NTBA0006`: add a `RendererInfo.IsInteractive` guard
-- `NTBA0007`: change an eligible `async void` method to return `Task`
+- `NTBA0007`: change an `async void` method to return `Task`, unless an override, an interface, or its use as a delegate requires `void`
 - `NTBA0008`: log the caught exception, naming the catch variable when needed
 - `NTBA0009`: add Razor `ErrorContent` markup with a generic message when the boundary shape can be edited safely
 
