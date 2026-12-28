@@ -298,8 +298,7 @@ public sealed class BlazorErrorHandlingAnalyzer : DiagnosticAnalyzer
             foreach (var childComponent in GetRenderedChildComponents(methodDeclaration.Body, context.SemanticModel, componentBaseSymbol, context.CancellationToken))
             {
                 allComponents.TryAdd(childComponent, 0);
-                var owners = componentOwners.GetOrAdd(childComponent, static _ => new ConcurrentDictionary<INamedTypeSymbol, byte>(SymbolEqualityComparer.Default));
-                owners.TryAdd(containingType, 0);
+                AddOwner(componentOwners, childComponent, containingType);
             }
         }
 
@@ -389,15 +388,13 @@ public sealed class BlazorErrorHandlingAnalyzer : DiagnosticAnalyzer
             foreach (var childComponent in renderTreeAnalysis.ChildComponents)
             {
                 allComponents.TryAdd(childComponent, 0);
-                var owners = componentOwners.GetOrAdd(childComponent, static _ => new ConcurrentDictionary<INamedTypeSymbol, byte>(SymbolEqualityComparer.Default));
-                owners.TryAdd(containingType, 0);
+                AddOwner(componentOwners, childComponent, containingType);
             }
 
             foreach (var referencedComponent in GetReferencedComponentBuildRenderTrees(methodDeclaration, context.SemanticModel, containingType, componentBaseSymbol, context.CancellationToken))
             {
                 allComponents.TryAdd(referencedComponent, 0);
-                var owners = componentOwners.GetOrAdd(referencedComponent, static _ => new ConcurrentDictionary<INamedTypeSymbol, byte>(SymbolEqualityComparer.Default));
-                owners.TryAdd(containingType, 0);
+                AddOwner(componentOwners, referencedComponent, containingType);
             }
 
             return;
@@ -868,6 +865,15 @@ public sealed class BlazorErrorHandlingAnalyzer : DiagnosticAnalyzer
         return results;
     }
 
+    // A component that renders itself is not its own owner: whoever renders it from outside decides its render mode and coverage.
+    private static void AddOwner(ConcurrentDictionary<INamedTypeSymbol, ConcurrentDictionary<INamedTypeSymbol, byte>> componentOwners, INamedTypeSymbol component, INamedTypeSymbol owner)
+    {
+        if (!SymbolEqualityComparer.Default.Equals(component, owner))
+        {
+            componentOwners.GetOrAdd(component, static _ => new ConcurrentDictionary<INamedTypeSymbol, byte>(SymbolEqualityComparer.Default)).TryAdd(owner, 0);
+        }
+    }
+
     private static HashSet<INamedTypeSymbol> ComputeRelevantBoundaryComponents(
         IReadOnlyDictionary<INamedTypeSymbol, ImmutableHashSet<string>> effectiveRenderModes,
         ConcurrentDictionary<INamedTypeSymbol, ConcurrentDictionary<INamedTypeSymbol, byte>> componentOwners,
@@ -968,63 +974,49 @@ public sealed class BlazorErrorHandlingAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        var changed = true;
-
-        while (changed)
+        var result = new Dictionary<INamedTypeSymbol, ImmutableHashSet<string>>(SymbolEqualityComparer.Default);
+        foreach (var component in allComponentSet)
         {
-            changed = false;
+            result[component] = [.. effectiveRenderModes[component].Where(renderMode => EveryOwnerPathHasBoundary(component, renderMode))];
+        }
 
-            foreach (var component in allComponentSet)
+        return result;
+
+        // Follows the owners up to the nearest boundary on every path. Components can render each other in a cycle, so each is visited once.
+        bool EveryOwnerPathHasBoundary(INamedTypeSymbol component, string renderMode)
+        {
+            var foundBoundary = false;
+            var pending = new Stack<INamedTypeSymbol>([component]);
+            var visited = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            while (pending.Count > 0)
             {
-                if (!componentOwners.TryGetValue(component, out var owners) || owners.IsEmpty)
+                var current = pending.Pop();
+                if (!visited.Add(current))
                 {
                     continue;
                 }
 
-                foreach (var renderMode in effectiveRenderModes[component])
+                if (protectedRenderModes[current].Contains(renderMode))
                 {
-                    if (protectedRenderModes[component].Contains(renderMode))
-                    {
-                        continue;
-                    }
+                    foundBoundary = true;
+                    continue;
+                }
 
-                    var actionableOwners = GetConcreteComponents(
-                            owners.Keys,
-                            allComponentSet)
-                        .ToArray();
+                var actionableOwners = componentOwners.TryGetValue(current, out var owners) ? GetConcreteComponents(owners.Keys, allComponentSet).ToArray() : [];
+                if (actionableOwners.Length == 0 ||
+                    !actionableOwners.All(owner => effectiveRenderModes.TryGetValue(owner, out var ownerRenderModes) && ownerRenderModes.Contains(renderMode)))
+                {
+                    return false;
+                }
 
-                    if (actionableOwners.Length == 0)
-                    {
-                        continue;
-                    }
-
-                    var allOwnersCovered = true;
-                    foreach (var owner in actionableOwners)
-                    {
-                        if (!effectiveRenderModes.TryGetValue(owner, out var ownerRenderModes) ||
-                            !ownerRenderModes.Contains(renderMode) ||
-                            !protectedRenderModes[owner].Contains(renderMode))
-                        {
-                            allOwnersCovered = false;
-                            break;
-                        }
-                    }
-
-                    if (allOwnersCovered)
-                    {
-                        changed |= protectedRenderModes[component].Add(renderMode);
-                    }
+                foreach (var owner in actionableOwners)
+                {
+                    pending.Push(owner);
                 }
             }
-        }
 
-        var result = new Dictionary<INamedTypeSymbol, ImmutableHashSet<string>>(SymbolEqualityComparer.Default);
-        foreach (var pair in protectedRenderModes)
-        {
-            result[pair.Key] = pair.Value.ToImmutable();
+            return foundBoundary;
         }
-
-        return result;
     }
 
     private static HashSet<INamedTypeSymbol> ComputeBoundaryProtectedComponents(
@@ -1139,61 +1131,10 @@ public sealed class BlazorErrorHandlingAnalyzer : DiagnosticAnalyzer
             var renderModeResolvers = new Dictionary<string, HashSet<INamedTypeSymbol>>(StringComparer.Ordinal);
             foreach (var renderMode in effectiveRenderModes[component])
             {
-                renderModeResolvers[renderMode] = [component];
+                renderModeResolvers[renderMode] = FindOutermostUncoveredOwners(component, renderMode);
             }
 
             resolverByRenderMode[component] = renderModeResolvers;
-        }
-
-        var changed = true;
-        while (changed)
-        {
-            changed = false;
-
-            foreach (var component in relevantComponentSet)
-            {
-                foreach (var renderMode in effectiveRenderModes[component])
-                {
-                    var ownersWithSameRenderMode = componentOwners.TryGetValue(component, out var owners)
-                        ? GetConcreteComponentsForRenderMode(
-                                owners.Keys,
-                                renderMode,
-                                allComponentSet,
-                                effectiveRenderModes)
-                            .Where(owner =>
-                                !protectedRenderModes.TryGetValue(owner, out var ownerProtectedRenderModes) ||
-                                !ownerProtectedRenderModes.Contains(renderMode))
-                            .ToArray()
-                        : [];
-
-                    var resolvers = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-                    if (ownersWithSameRenderMode.Length > 0)
-                    {
-                        foreach (var owner in ownersWithSameRenderMode)
-                        {
-                            if (resolverByRenderMode.TryGetValue(owner, out var ownerResolversByRenderMode) &&
-                                ownerResolversByRenderMode.TryGetValue(renderMode, out var ownerResolvers))
-                            {
-                                resolvers.UnionWith(ownerResolvers);
-                            }
-                            else
-                            {
-                                resolvers.Add(owner);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        resolvers.Add(component);
-                    }
-
-                    if (!resolverByRenderMode[component][renderMode].SetEquals(resolvers))
-                    {
-                        resolverByRenderMode[component][renderMode] = resolvers;
-                        changed = true;
-                    }
-                }
-            }
         }
 
         var suggestedResolvers = new Dictionary<INamedTypeSymbol, ImmutableArray<INamedTypeSymbol>>(SymbolEqualityComparer.Default);
@@ -1214,6 +1155,40 @@ public sealed class BlazorErrorHandlingAnalyzer : DiagnosticAnalyzer
         }
 
         return suggestedResolvers;
+
+        // Follows the uncovered owners up to those that have none. Components can render each other in a cycle, so each is visited once.
+        HashSet<INamedTypeSymbol> FindOutermostUncoveredOwners(INamedTypeSymbol component, string renderMode)
+        {
+            var outermost = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            var pending = new Stack<INamedTypeSymbol>([component]);
+            var visited = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            while (pending.Count > 0)
+            {
+                var current = pending.Pop();
+                if (!visited.Add(current))
+                {
+                    continue;
+                }
+
+                var uncoveredOwners = relevantComponentSet.Contains(current) && componentOwners.TryGetValue(current, out var owners)
+                    ? GetConcreteComponentsForRenderMode(owners.Keys, renderMode, allComponentSet, effectiveRenderModes)
+                        .Where(owner => !protectedRenderModes.TryGetValue(owner, out var ownerProtectedRenderModes) || !ownerProtectedRenderModes.Contains(renderMode))
+                        .ToArray()
+                    : [];
+                if (uncoveredOwners.Length == 0)
+                {
+                    outermost.Add(current);
+                }
+
+                foreach (var owner in uncoveredOwners)
+                {
+                    pending.Push(owner);
+                }
+            }
+
+            // Nobody outside the cycle renders it, so the component itself is the best place left.
+            return outermost.Count > 0 ? outermost : new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default) { component };
+        }
     }
 
     private static IEnumerable<INamedTypeSymbol> ExpandConcreteResolverSymbols(
@@ -5117,14 +5092,12 @@ public sealed class BlazorErrorHandlingAnalyzer : DiagnosticAnalyzer
                     foreach (var childComponent in renderTreeAnalysis.ChildComponents)
                     {
                         allComponents.TryAdd(childComponent, 0);
-                        var owners = componentOwners.GetOrAdd(childComponent, static _ => new ConcurrentDictionary<INamedTypeSymbol, byte>(SymbolEqualityComparer.Default));
-                        owners.TryAdd(component, 0);
+                        AddOwner(componentOwners, childComponent, component);
                     }
 
                     foreach (var childComponent in renderTreeAnalysis.BoundaryProtectedChildComponents)
                     {
-                        var owners = boundaryProtectedComponentOwners.GetOrAdd(childComponent, static _ => new ConcurrentDictionary<INamedTypeSymbol, byte>(SymbolEqualityComparer.Default));
-                        owners.TryAdd(component, 0);
+                        AddOwner(boundaryProtectedComponentOwners, childComponent, component);
                     }
                 }
 
@@ -5318,10 +5291,8 @@ public sealed class BlazorErrorHandlingAnalyzer : DiagnosticAnalyzer
                         }
 
                         allComponents.TryAdd(targetComponent, 0);
-                        componentOwners.GetOrAdd(targetComponent, static _ => new ConcurrentDictionary<INamedTypeSymbol, byte>(SymbolEqualityComparer.Default))
-                            .TryAdd(ownerComponent, 0);
-                        boundaryProtectedComponentOwners.GetOrAdd(targetComponent, static _ => new ConcurrentDictionary<INamedTypeSymbol, byte>(SymbolEqualityComparer.Default))
-                            .TryAdd(ownerComponent, 0);
+                        AddOwner(componentOwners, targetComponent, ownerComponent);
+                        AddOwner(boundaryProtectedComponentOwners, targetComponent, ownerComponent);
                     }
                 }
             }
