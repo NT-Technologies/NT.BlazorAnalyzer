@@ -653,7 +653,7 @@ pwsh ./test-analyzer-package.ps1 -PackagePath ./artifacts/nuget/NT.BlazorAnalyze
 
 The package verifier checks the NuGet layout and metadata, rejects compile/runtime assemblies and any host-owned assembly under `analyzers/`, installs the package into an isolated strict-mode consumer with a real `Counter.razor` component targeting `net8.0`, `net9.0`, `net10.0`, and `net11.0`, and requires `NTBA0001` and `NTBA0002` at the Razor source location for every target framework.
 
-Measure the analyzer against real applications with the corpus script. It builds each project with the locally built analyzer, reports every rule as a warning, and diffs against an earlier run:
+Measure the analyzer against real applications with the corpus script. It builds each project with the locally built analyzer, reports every rule as a warning, and diffs against an earlier run. It fails without writing a report if a project does not build or the analyzer crashes:
 
 ```powershell
 pwsh ./corpus/Invoke-CorpusRun.ps1 -Project D:\App\App.WebApp\App.WebApp.csproj -OutputPath ./artifacts/corpus/after.txt -BaselinePath ./artifacts/corpus/before.txt

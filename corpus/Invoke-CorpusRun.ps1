@@ -35,13 +35,16 @@ $diagnostics = foreach ($projectPath in $Project) {
     Push-Location (Split-Path $projectPath -Parent)
     try { $output = & dotnet @arguments } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { $output | Select-Object -Last 30 | Out-Host; throw "Build failed: $projectPath" }
+    # An analyzer crash is only a warning (AD0001), so the build passes with that analyzer's results missing.
+    $crashes = $output | Select-String -Pattern 'AD0001: .*NT\.BlazorAnalyzer\.' | Sort-Object Line -Unique
+    if ($crashes) { $crashes.Line | Out-Host; throw "Analyzer crashed: $projectPath" }
     $output | Select-String -Pattern '^(?<file>.+?)\((?<line>\d+),\d+\): warning (?<id>NTBA\d{4}): (?<message>.+?) \[' |
         ForEach-Object { '{0} {1}({2}): {3}' -f $_.Matches[0].Groups['id'].Value, $_.Matches[0].Groups['file'].Value, $_.Matches[0].Groups['line'].Value, $_.Matches[0].Groups['message'].Value }
 }
 
 $diagnostics = @($diagnostics | Sort-Object -Unique)
 New-Item -ItemType Directory -Force (Split-Path $OutputPath -Parent) | Out-Null
-$diagnostics | Set-Content $OutputPath
+Set-Content $OutputPath -Value $diagnostics
 
 $summary = $diagnostics | Group-Object { $_.Substring(0, 8) } | Sort-Object Name | ForEach-Object { '{0}: {1}' -f $_.Name, $_.Count }
 "Total: $($diagnostics.Count)"
