@@ -31,54 +31,8 @@ internal static class RazorMarkupAnalyzer
         var boundaryProtectedComponentNames = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
         var boundaryProtectedDynamicComponentTypeParameters = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
 
-        for (var index = 0; index < text.Length;)
+        foreach (var tag in ReadTags(text))
         {
-            if (StartsWith(text, index, "@*"))
-            {
-                index = SkipUntil(text, index + 2, "*@");
-                continue;
-            }
-
-            if (StartsWith(text, index, "<!--"))
-            {
-                index = SkipUntil(text, index + 4, "-->");
-                continue;
-            }
-
-            if (StartsWithDirectiveBlock(text, index, "code", out var codeBlockStart) ||
-                StartsWithDirectiveBlock(text, index, "functions", out codeBlockStart))
-            {
-                index = SkipBalancedBlock(text, codeBlockStart);
-                continue;
-            }
-
-            if (IsLineDirective(text, index))
-            {
-                var lineEnd = text.IndexOf('\n', index);
-                index = lineEnd < 0 ? text.Length : lineEnd + 1;
-                continue;
-            }
-
-            if (text[index] != '<' || index + 1 >= text.Length)
-            {
-                index++;
-                continue;
-            }
-
-            if (text[index + 1] is '!' or '?')
-            {
-                index++;
-                continue;
-            }
-
-            if (!TryParseTag(text, index, out var tag))
-            {
-                index++;
-                continue;
-            }
-
-            index = tag.EndIndex;
-
             if (tag.IsClosingTag)
             {
                 CloseTag(stack, tag.Name);
@@ -155,6 +109,73 @@ internal static class RazorMarkupAnalyzer
             componentRoots: componentRoots.ToImmutable(),
             boundaryProtectedComponentNames: boundaryProtectedComponentNames.ToImmutable(),
             boundaryProtectedDynamicComponentTypeParameters: boundaryProtectedDynamicComponentTypeParameters.ToImmutable());
+    }
+
+    /// <summary>
+    /// Finds the closing tag of the element whose opening tag contains the position. Returns -1 when the position is not in an
+    /// opening tag, or the element is self-closing or never closed.
+    /// </summary>
+    public static int FindClosingTag(string text, int position, out int openingTagStart)
+    {
+        openingTagStart = -1;
+        string? name = null;
+        var depth = 0;
+        foreach (var tag in ReadTags(text))
+        {
+            if (name is null)
+            {
+                if (!tag.IsClosingTag && !tag.IsSelfClosing && tag.StartIndex <= position && position < tag.EndIndex)
+                {
+                    openingTagStart = tag.StartIndex;
+                    name = tag.Name;
+                    depth = 1;
+                }
+            }
+            else if (tag.Name == name && !tag.IsSelfClosing)
+            {
+                depth += tag.IsClosingTag ? -1 : 1;
+                if (depth == 0)
+                {
+                    return tag.StartIndex;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    // Reads the tags in order, skipping comments, code blocks and directives.
+    private static IEnumerable<ParsedTag> ReadTags(string text)
+    {
+        for (var index = 0; index < text.Length;)
+        {
+            if (StartsWith(text, index, "@*"))
+            {
+                index = SkipUntil(text, index + 2, "*@");
+            }
+            else if (StartsWith(text, index, "<!--"))
+            {
+                index = SkipUntil(text, index + 4, "-->");
+            }
+            else if (StartsWithDirectiveBlock(text, index, "code", out var codeBlockStart) ||
+                StartsWithDirectiveBlock(text, index, "functions", out codeBlockStart))
+            {
+                index = SkipBalancedBlock(text, codeBlockStart);
+            }
+            else if (IsLineDirective(text, index))
+            {
+                index = SkipUntil(text, index, "\n");
+            }
+            else if (text[index] == '<' && TryParseTag(text, index, out var tag))
+            {
+                yield return tag;
+                index = tag.EndIndex;
+            }
+            else
+            {
+                index++;
+            }
+        }
     }
 
     private static readonly string[] LineDirectives =
@@ -323,18 +344,14 @@ internal static class RazorMarkupAnalyzer
             index++;
         }
 
-        while (index < text.Length && char.IsWhiteSpace(text[index]))
-        {
-            index++;
-        }
-
         var nameStart = index;
         while (index < text.Length && IsTagNameCharacter(text[index]))
         {
             index++;
         }
 
-        if (index == nameStart)
+        // A comparison such as `i < count` or `i<count;` in Razor code is not a tag.
+        if (index == nameStart || (index < text.Length && !char.IsWhiteSpace(text[index]) && text[index] is not '/' and not '>'))
         {
             return false;
         }
@@ -383,6 +400,7 @@ internal static class RazorMarkupAnalyzer
 
         var attributesEnd = Math.Max(attributesStart, index - 1);
         tag = new ParsedTag(
+            startIndex,
             name,
             new TextSpan(nameStart, name.Length),
             ParseAttributes(text, attributesStart, attributesEnd),
@@ -626,8 +644,9 @@ internal static class RazorMarkupAnalyzer
 
     private readonly struct ParsedTag
     {
-        public ParsedTag(string name, TextSpan nameSpan, ImmutableArray<ParsedAttribute> attributes, bool isClosingTag, bool isSelfClosing, int endIndex)
+        public ParsedTag(int startIndex, string name, TextSpan nameSpan, ImmutableArray<ParsedAttribute> attributes, bool isClosingTag, bool isSelfClosing, int endIndex)
         {
+            StartIndex = startIndex;
             Name = name;
             NameSpan = nameSpan;
             Attributes = attributes;
@@ -635,6 +654,8 @@ internal static class RazorMarkupAnalyzer
             IsSelfClosing = isSelfClosing;
             EndIndex = endIndex;
         }
+
+        public int StartIndex { get; }
 
         public string Name { get; }
 

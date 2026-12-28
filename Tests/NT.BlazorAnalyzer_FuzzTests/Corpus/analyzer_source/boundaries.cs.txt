@@ -1,0 +1,59 @@
+namespace TestComponents
+{
+    [TestComponents.Page.__PrivateComponentRenderModeAttribute]
+public partial class Page : global::Microsoft.AspNetCore.Components.ComponentBase
+    {
+        protected override void BuildRenderTree(global::Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder __builder)
+        {
+            __builder.OpenComponent<global::Microsoft.AspNetCore.Components.Web.ErrorBoundary>(0);
+__builder.SetKey(RouteKey);
+__builder.AddAttribute(1, "ChildContent", (global::Microsoft.AspNetCore.Components.RenderFragment)((__builder2) =>
+{
+    __builder2.OpenComponent<global::TestComponents.Child>(2);
+    __builder2.AddComponentParameter(3, "ValueChanged", global::Microsoft.AspNetCore.Components.EventCallback.Factory.CreateBinder(this, __value => value = __value, value));
+    __builder2.CloseComponent();
+}));
+__builder.CloseComponent();
+        }
+
+#line 100 "Components/Page.razor"
+        private string value = ""; private object RouteKey => value;
+#line default
+#line hidden
+    private sealed class __PrivateComponentRenderModeAttribute : global::Microsoft.AspNetCore.Components.RenderModeAttribute
+    {
+        public override global::Microsoft.AspNetCore.Components.IComponentRenderMode Mode =>
+            global::Microsoft.AspNetCore.Components.Web.RenderMode.InteractiveServer;
+    }
+    }
+}
+namespace Boundaries {
+
+public class AppBoundary : global::Microsoft.AspNetCore.Components.ErrorBoundaryBase
+{
+    protected override global::System.Threading.Tasks.Task OnErrorAsync(global::System.Exception exception) => global::System.Threading.Tasks.Task.CompletedTask;
+}
+}
+namespace TestComponents
+{
+    [TestComponents.Child.__PrivateComponentRenderModeAttribute]
+public partial class Child : global::Microsoft.AspNetCore.Components.ComponentBase
+    {
+        protected override void BuildRenderTree(global::Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder __builder)
+        {
+            __builder.OpenElement(0, "button");
+__builder.AddAttribute(1, "onclick", global::Microsoft.AspNetCore.Components.EventCallback.Factory.Create<global::Microsoft.AspNetCore.Components.Web.MouseEventArgs>(this, HandleClick));
+__builder.CloseElement();
+        }
+
+#line 100 "Components/Child.razor"
+        [global::Microsoft.AspNetCore.Components.Parameter] public global::Microsoft.AspNetCore.Components.EventCallback<string> ValueChanged { get; set; } private void HandleClick() { }
+#line default
+#line hidden
+    private sealed class __PrivateComponentRenderModeAttribute : global::Microsoft.AspNetCore.Components.RenderModeAttribute
+    {
+        public override global::Microsoft.AspNetCore.Components.IComponentRenderMode Mode =>
+            global::Microsoft.AspNetCore.Components.Web.RenderMode.InteractiveServer;
+    }
+    }
+}

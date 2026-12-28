@@ -102,8 +102,7 @@ public sealed class BackgroundFailureAnalyzer : DiagnosticAnalyzer
 
     private static void AnalyzeTimerCreation(SyntaxNodeAnalysisContext context, BaseObjectCreationExpressionSyntax creation, INamedTypeSymbol component, AnalyzerSettings settings)
     {
-        if (creation.ArgumentList?.Arguments.FirstOrDefault()?.Expression is { } callback &&
-            context.SemanticModel.GetTypeInfo(creation, context.CancellationToken).Type?.ToDisplayString() == "System.Threading.Timer")
+        if (GetTimerCallback(creation, context.SemanticModel, context.CancellationToken) is { } callback)
         {
             ReportUnhandledCallback(context, callback, creation, component, settings);
         }
@@ -111,13 +110,7 @@ public sealed class BackgroundFailureAnalyzer : DiagnosticAnalyzer
 
     private static void ReportUnhandledCallback(SyntaxNodeAnalysisContext context, ExpressionSyntax callback, SyntaxNode reportNode, INamedTypeSymbol component, AnalyzerSettings settings)
     {
-        // `new ElapsedEventHandler(OnElapsed)` wraps the real callback in an explicit delegate creation.
-        if (callback is ObjectCreationExpressionSyntax { ArgumentList.Arguments.Count: 1 } delegateCreation &&
-            context.SemanticModel.GetTypeInfo(delegateCreation, context.CancellationToken).Type?.TypeKind == TypeKind.Delegate)
-        {
-            callback = delegateCreation.ArgumentList.Arguments[0].Expression;
-        }
-
+        callback = UnwrapDelegateCreation(callback, context.SemanticModel, context.CancellationToken);
         var (callbackBody, callbackModel) = callback switch
         {
             AnonymousFunctionExpressionSyntax lambda => (lambda.Body, context.SemanticModel),
@@ -136,6 +129,51 @@ public sealed class BackgroundFailureAnalyzer : DiagnosticAnalyzer
                 component.Name));
         }
     }
+
+    /// <summary>
+    /// True when the component subscribes the method to an event or passes it to a <c>System.Threading.Timer</c>, so it has to
+    /// return void, and its failures are either handled or reported by NTBA0012.
+    /// </summary>
+    internal static bool IsVoidCallbackCoveredElsewhere(IMethodSymbol method, bool hasUnhandledFailure, SemanticModel semanticModel, AnalyzerSettings settings, CancellationToken cancellationToken)
+    {
+        foreach (var reference in method.ContainingType.DeclaringSyntaxReferences)
+        {
+            var declaration = reference.GetSyntax(cancellationToken);
+            var model = declaration.SyntaxTree == semanticModel.SyntaxTree ? semanticModel : settings.GetSemanticModel(declaration.SyntaxTree);
+            foreach (var node in declaration.DescendantNodes())
+            {
+                var (callback, isExternal) = node switch
+                {
+                    AssignmentExpressionSyntax assignment when assignment.IsKind(SyntaxKind.AddAssignmentExpression) &&
+                        model.GetSymbolInfo(assignment.Left, cancellationToken).Symbol is IEventSymbol eventSymbol => (assignment.Right, IsExternalEvent(eventSymbol)),
+                    BaseObjectCreationExpressionSyntax creation => (GetTimerCallback(creation, model, cancellationToken), true),
+                    _ => (null, false)
+                };
+
+                if (callback is not null &&
+                    (isExternal || !hasUnhandledFailure) &&
+                    SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(UnwrapDelegateCreation(callback, model, cancellationToken), cancellationToken).Symbol, method))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static ExpressionSyntax? GetTimerCallback(BaseObjectCreationExpressionSyntax creation, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        creation.ArgumentList?.Arguments.FirstOrDefault()?.Expression is { } callback &&
+        semanticModel.GetTypeInfo(creation, cancellationToken).Type?.ToDisplayString() == "System.Threading.Timer"
+            ? callback
+            : null;
+
+    // `new ElapsedEventHandler(OnElapsed)` wraps the real callback in an explicit delegate creation.
+    private static ExpressionSyntax UnwrapDelegateCreation(ExpressionSyntax callback, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        callback is ObjectCreationExpressionSyntax { ArgumentList.Arguments.Count: 1 } delegateCreation &&
+        semanticModel.GetTypeInfo(delegateCreation, cancellationToken).Type?.TypeKind == TypeKind.Delegate
+            ? delegateCreation.ArgumentList.Arguments[0].Expression
+            : callback;
 
     private static bool IsRiskyTask(SyntaxNodeAnalysisContext context, InvocationExpressionSyntax invocation, INamedTypeSymbol component, AnalyzerSettings settings)
     {

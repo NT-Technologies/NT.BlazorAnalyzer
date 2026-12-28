@@ -1,0 +1,22 @@
+@page "/counter"
+@rendermode InteractiveServer
+@using System.Net.Http
+
+<PageTitle>Counter</PageTitle>
+
+<ErrorBoundary @key="route">
+    <ChildContent>
+        @for (var i = 0; i < count; i++)
+        {
+            <button class="a>b" @onclick="() => Save(i)">Save @i</button>
+        }
+    </ChildContent>
+    <ErrorContent>
+        <p>Failed</p>
+    </ErrorContent>
+</ErrorBoundary>
+
+@code {
+    private int count = 3; // "quoted"
+    private void Save(int i) { }
+}

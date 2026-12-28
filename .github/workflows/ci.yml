@@ -40,7 +40,7 @@ jobs:
         run: dotnet build NT.BlazorAnalyzer.slnx -c Release --no-restore -v minimal
 
       - name: Test With Coverage
-        run: dotnet test --solution NT.BlazorAnalyzer.slnx -c Release --no-build --coverage --coverage-output-format cobertura --coverage-output "${{ github.workspace }}/TestResults/coverage.cobertura.xml"
+        run: dotnet test --solution NT.BlazorAnalyzer.slnx -c Release --no-build --coverage --coverage-output-format cobertura --results-directory "${{ github.workspace }}/TestResults"
 
       - name: Dump Test Failure Logs
         if: failure()
@@ -74,7 +74,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: coverage-report
-          path: TestResults/coverage.cobertura.xml
+          path: TestResults/**/*.cobertura.xml
           if-no-files-found: ignore
 
   publish-prerelease:

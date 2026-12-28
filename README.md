@@ -58,8 +58,10 @@ Failure-prone work needs evidence: JS interop, known I/O APIs (HttpClient and it
 
 - [NT.BlazorAnalyzer/NT.BlazorAnalyzer.csproj](NT.BlazorAnalyzer/NT.BlazorAnalyzer.csproj): analyzer implementation and NuGet package definition
 - [NT.BlazorAnalyzer.CodeFixes/NT.BlazorAnalyzer.CodeFixes.csproj](NT.BlazorAnalyzer.CodeFixes/NT.BlazorAnalyzer.CodeFixes.csproj): IDE code-fix providers packaged with the analyzer
-- [Tests/NT.BlazorAnalyzer.Tests/NT.BlazorAnalyzer.Tests.csproj](Tests/NT.BlazorAnalyzer.Tests/NT.BlazorAnalyzer.Tests.csproj): xUnit v3 test suite running on Microsoft Testing Platform v2 with Microsoft Code Coverage
-- [NT.BlazorAnalyzer.slnx](NT.BlazorAnalyzer.slnx): solution containing all three projects
+- [Tests/NT.BlazorAnalyzer_Tests/NT.BlazorAnalyzer_Tests.csproj](Tests/NT.BlazorAnalyzer_Tests/NT.BlazorAnalyzer_Tests.csproj): xUnit v3 test suite running on Microsoft Testing Platform v2 with Microsoft Code Coverage
+- [Tests/NT.BlazorAnalyzer_PropertyTests/NT.BlazorAnalyzer_PropertyTests.csproj](Tests/NT.BlazorAnalyzer_PropertyTests/NT.BlazorAnalyzer_PropertyTests.csproj): CsCheck property tests over generated components and markup
+- [Tests/NT.BlazorAnalyzer_FuzzTests/NT.BlazorAnalyzer_FuzzTests.csproj](Tests/NT.BlazorAnalyzer_FuzzTests/NT.BlazorAnalyzer_FuzzTests.csproj): SharpFuzz targets, run by [Tests/fuzz.cs](Tests/fuzz.cs) and a scheduled workflow
+- [NT.BlazorAnalyzer.slnx](NT.BlazorAnalyzer.slnx): solution containing all the projects
 
 ## Rules
 
@@ -181,6 +183,7 @@ Notes:
 Warning on `async void` methods in interactive components.
 
 Notes:
+- an event handler or timer callback has to return `void`, so it is reported only when it leaves a failure unhandled and `NTBA0012` does not cover it
 - aligns with Blazor guidance to return `Task` or `ValueTask` from asynchronous component methods
 - the goal is to keep completion and exception flow observable to the framework
 
@@ -227,7 +230,7 @@ The packaged code-fix provider supports `NTBA0003` through `NTBA0009`, except ru
 
 - `NTBA0003`, `NTBA0004`, and `NTBA0005`: wrap the body of a `void` or `async Task`/`ValueTask` method in `try/catch` that logs the exception through the component's `ILogger`, adding an injected `Logger` property and `using Microsoft.Extensions.Logging;` when needed
 - `NTBA0006`: add a `RendererInfo.IsInteractive` guard
-- `NTBA0007`: change an eligible `async void` method to return `Task`
+- `NTBA0007`: change an `async void` method to return `Task`, unless an override, an interface, or its use as a delegate requires `void`
 - `NTBA0008`: log the caught exception, naming the catch variable when needed
 - `NTBA0009`: add Razor `ErrorContent` markup with a generic message when the boundary shape can be edited safely
 
@@ -650,7 +653,7 @@ pwsh ./test-analyzer-package.ps1 -PackagePath ./artifacts/nuget/NT.BlazorAnalyze
 
 The package verifier checks the NuGet layout and metadata, rejects compile/runtime assemblies and any host-owned assembly under `analyzers/`, installs the package into an isolated strict-mode consumer with a real `Counter.razor` component targeting `net8.0`, `net9.0`, `net10.0`, and `net11.0`, and requires `NTBA0001` and `NTBA0002` at the Razor source location for every target framework.
 
-Measure the analyzer against real applications with the corpus script. It builds each project with the locally built analyzer, reports every rule as a warning, and diffs against an earlier run:
+Measure the analyzer against real applications with the corpus script. It builds each project with the locally built analyzer, reports every rule as a warning, and diffs against an earlier run. It fails without writing a report if a project does not build or the analyzer crashes:
 
 ```powershell
 pwsh ./corpus/Invoke-CorpusRun.ps1 -Project D:\App\App.WebApp\App.WebApp.csproj -OutputPath ./artifacts/corpus/after.txt -BaselinePath ./artifacts/corpus/before.txt
